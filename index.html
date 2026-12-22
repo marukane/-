@@ -657,9 +657,33 @@ function showTab(name) {
 // 月次の計画・実績を集計し、区分ごとの累計進捗率も算出する
 // （7/14議事録モックアップ準拠：進捗率は月ごとではなく「合計」に対して1つだけ算出）
 // monthlyActualByYm / targetFn を差し替えることで、生産量・人工・生産性のいずれにも使う
-function computeMonthlyTotals(name, monthKeys, monthlyActualByYm, targetFn) {
+// mode省略時（'sum'）は従来通り12ヶ月分を単純合算する（生産量・人工向け）。
+// mode='average'の場合は、実績が0ではなかった月だけを対象に平均を取る（生産性向け：
+// ㎥／人工という「比率」は月をまたいで単純合算しても意味がないため、実績が発生した月の
+// 平均値として表示する。計画側も同様に、計画が設定されている月だけで平均する）。
+function computeMonthlyTotals(name, monthKeys, monthlyActualByYm, targetFn, mode) {
   const totals = {};
   CONFIG.PROGRESS_CATEGORIES.forEach(c => { totals[c] = { target: 0, actual: 0 }; });
+
+  if (mode === 'average') {
+    const sums = {};
+    const counts = {};
+    CONFIG.PROGRESS_CATEGORIES.forEach(c => { sums[c] = { target: 0, actual: 0 }; counts[c] = { target: 0, actual: 0 }; });
+    monthKeys.forEach(ym => {
+      CONFIG.PROGRESS_CATEGORIES.forEach(cat => {
+        const actual = (monthlyActualByYm[ym] && monthlyActualByYm[ym][cat]) || 0;
+        const target = targetFn(name, ym, cat);
+        if (actual !== 0) { sums[cat].actual += actual; counts[cat].actual += 1; }
+        if (target !== 0) { sums[cat].target += target; counts[cat].target += 1; }
+      });
+    });
+    CONFIG.PROGRESS_CATEGORIES.forEach(cat => {
+      totals[cat].actual = counts[cat].actual > 0 ? sums[cat].actual / counts[cat].actual : 0;
+      totals[cat].target = counts[cat].target > 0 ? sums[cat].target / counts[cat].target : 0;
+    });
+    return totals;
+  }
+
   monthKeys.forEach(ym => {
     CONFIG.PROGRESS_CATEGORIES.forEach(cat => {
       const actual = (monthlyActualByYm[ym] && monthlyActualByYm[ym][cat]) || 0;
@@ -712,7 +736,8 @@ function renderMetricBlock(name, s, opts) {
   // 「全体」タブは現場ごとの計画値がまだ揃っていないため、計画列・進捗率は表示せず実績のみ表示する。
   const showTargets = name !== '全体';
   const monthKeys = generateFiscalYearMonths();
-  const totals = computeMonthlyTotals(name, monthKeys, opts.monthlyActualByYm, opts.targetFn);
+  const totals = computeMonthlyTotals(name, monthKeys, opts.monthlyActualByYm, opts.targetFn, opts.aggregateMode);
+  const totalRowLabel = opts.aggregateMode === 'average' ? '平均' : '合計';
   html += '<h2>' + (showTargets ? '月次 計画／実績' : '月次 実績') + '</h2>';
   html += '<div class="table-scroll"><table>';
   if (showTargets) {
@@ -726,10 +751,10 @@ function renderMetricBlock(name, s, opts) {
         return '<td class="num">' + opts.round(target) + '</td><td class="num">' + opts.round(actual) + '</td>';
       }).join('') + '</tr>';
     });
-    html += '<tr><td><strong>合計</strong></td>' + CONFIG.PROGRESS_CATEGORIES.map(cat =>
+    html += '<tr><td><strong>' + totalRowLabel + '</strong></td>' + CONFIG.PROGRESS_CATEGORIES.map(cat =>
       '<td class="num"><strong>' + opts.round(totals[cat].target) + '</strong></td><td class="num"><strong>' + opts.round(totals[cat].actual) + '</strong></td>'
     ).join('') + '</tr>';
-    // 進捗率は合計に対して区分ごとに1つだけ（月ごとには出さない）
+    // 進捗率は合計（またはaggregateMode='average'時は平均）に対して区分ごとに1つだけ（月ごとには出さない）
     html += '<tr><td>進捗率</td>' + CONFIG.PROGRESS_CATEGORIES.map(cat => {
       const pct = totals[cat].target > 0 ? roundDisplay((totals[cat].actual / totals[cat].target) * 100) : null;
       return '<td colspan="2" class="pct-cell">' + (pct === null ? '-' : pct + '%') + '</td>';
@@ -743,7 +768,7 @@ function renderMetricBlock(name, s, opts) {
         return '<td class="num">' + opts.round(actual) + '</td>';
       }).join('') + '</tr>';
     });
-    html += '<tr><td><strong>合計</strong></td>' + CONFIG.PROGRESS_CATEGORIES.map(cat =>
+    html += '<tr><td><strong>' + totalRowLabel + '</strong></td>' + CONFIG.PROGRESS_CATEGORIES.map(cat =>
       '<td class="num"><strong>' + opts.round(totals[cat].actual) + '</strong></td>'
     ).join('') + '</tr>';
   }
@@ -860,6 +885,9 @@ function renderSitePage(name, s) {
     monthlyActualByYm: productivityMonthlyActual,
     targetFn: getMonthlyTargetProductivity,
     round: roundDisplay,
+    // 生産性（㎥／人工）は比率なので月をまたいで単純合算すると意味を失う。
+    // 「合計」行は実績があった月だけの平均値として表示する（計画側も同様）。
+    aggregateMode: 'average',
   });
 
   // --- 運搬台数（区分には紐づかない独立指標。計画値・進捗率は不要） ---
